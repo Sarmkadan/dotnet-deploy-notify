@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using DotNetDeployNotify.Core.Models;
+using DotNetDeployNotify.Validation;
 
 namespace DotNetDeployNotify.Integration;
 
@@ -280,20 +281,61 @@ public class RetryableHttpClient
 }
 
 /// <summary>
-/// HTTP request builder for fluent API construction
+/// Fluent builder for outbound <see cref="HttpRequestMessage"/> instances.
+/// Every call to <see cref="Build"/> creates a new, independent message from the recorded state,
+/// so a single builder can be reused without accumulating headers or sharing a message.
 /// </summary>
 public class HttpRequestBuilder
 {
-    private readonly HttpRequestMessage _request;
-    private readonly Dictionary<string, string> _headers = new();
+    private static readonly HttpRequestOptionsKey<TimeSpan> TimeoutOptionKey = new("RequestTimeout");
 
+    private static readonly HashSet<string> ContentHeaderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Content-Type", "Content-Encoding", "Content-Language", "Content-Location",
+        "Content-Range", "Content-MD5", "Expires", "Last-Modified"
+    };
+
+    private readonly HttpMethod _method;
+    private readonly Uri _uri;
+    private readonly Dictionary<string, string> _headers = new(StringComparer.OrdinalIgnoreCase);
+    private string? _json;
+    private TimeSpan? _timeout;
+
+    /// <summary>
+    /// Initializes a new builder for the given method and absolute http(s) URL.
+    /// </summary>
+    /// <param name="method">The HTTP method of the request</param>
+    /// <param name="url">The absolute http or https URL of the request</param>
+    /// <exception cref="ArgumentNullException"><paramref name="method"/> or <paramref name="url"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentException"><paramref name="url"/> is empty</exception>
+    /// <exception cref="ValidationFailedException"><paramref name="url"/> is not an absolute http or https URI</exception>
     public HttpRequestBuilder(HttpMethod method, string url)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentException.ThrowIfNullOrEmpty(url);
-        _request = new HttpRequestMessage(method, url);
+
+        // The URL is deliberately not echoed in the message: webhook URLs can embed secrets (e.g. Telegram bot tokens).
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+        {
+            throw new ValidationFailedException(
+                "Request URL must be an absolute http or https URI.",
+                nameof(url),
+                ["Request URL must be an absolute http or https URI."]);
+        }
+
+        _method = method;
+        _uri = uri;
     }
 
+    /// <summary>
+    /// Adds or replaces a request header. Header names are matched case-insensitively, so adding
+    /// a name that differs only in case replaces the earlier value; the last value added wins.
+    /// Content headers such as <c>Content-Type</c> are applied to the request body.
+    /// </summary>
+    /// <param name="name">The header name</param>
+    /// <param name="value">The header value</param>
+    /// <returns>This builder, for chaining</returns>
+    /// <exception cref="ArgumentException"><paramref name="name"/> or <paramref name="value"/> is empty</exception>
     public HttpRequestBuilder AddHeader(string name, string value)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
@@ -302,32 +344,92 @@ public class HttpRequestBuilder
         return this;
     }
 
+    /// <summary>
+    /// Sets the request body to the given JSON text, sent as UTF-8 with <c>application/json</c>.
+    /// </summary>
+    /// <param name="json">The serialized JSON body</param>
+    /// <returns>This builder, for chaining</returns>
+    /// <exception cref="ArgumentException"><paramref name="json"/> is empty</exception>
     public HttpRequestBuilder AddJsonContent(string json)
     {
         ArgumentException.ThrowIfNullOrEmpty(json);
-        _request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+        _json = json;
         return this;
     }
 
+    /// <summary>
+    /// Sets a per-request timeout, applied to every message produced by <see cref="Build"/>.
+    /// </summary>
+    /// <param name="timeout">The timeout; must be greater than zero</param>
+    /// <returns>This builder, for chaining</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is zero or negative</exception>
     public HttpRequestBuilder SetTimeout(TimeSpan timeout)
     {
-        _request.Options.Set(new HttpRequestOptionsKey<TimeSpan>("RequestTimeout"), timeout);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        _timeout = timeout;
         return this;
     }
 
+    /// <summary>
+    /// Creates a new <see cref="HttpRequestMessage"/> from the current builder state.
+    /// Each call returns a fresh message; the caller owns it and should dispose it after sending.
+    /// </summary>
+    /// <returns>A new request message</returns>
     public HttpRequestMessage Build()
     {
-        foreach (var header in _headers)
+        var request = new HttpRequestMessage(_method, _uri);
+
+        if (_json is not null)
         {
-            _request.Headers.Add(header.Key, header.Value);
+            request.Content = new StringContent(_json, System.Text.Encoding.UTF8, "application/json");
         }
 
-        return _request;
+        foreach (var (name, value) in _headers)
+        {
+            if (ContentHeaderNames.Contains(name))
+            {
+                // Content headers belong to the body and are rejected by HttpRequestHeaders.
+                // Without a body, a header such as Content-Type is carried by an empty one.
+                request.Content ??= new ByteArrayContent(Array.Empty<byte>());
+                request.Content.Headers.Remove(name);
+                request.Content.Headers.Add(name, value);
+            }
+            else
+            {
+                request.Headers.Add(name, value);
+            }
+        }
+
+        if (_timeout is { } timeout)
+        {
+            request.Options.Set(TimeoutOptionKey, timeout);
+        }
+
+        return request;
     }
 
+    /// <summary>Creates a builder for a POST request to <paramref name="url"/>.</summary>
+    /// <param name="url">The absolute http or https URL</param>
+    /// <returns>A new builder</returns>
+    /// <exception cref="ArgumentException">See <see cref="HttpRequestBuilder(HttpMethod, string)"/></exception>
     public static HttpRequestBuilder Post(string url) => new(HttpMethod.Post, url);
+
+    /// <summary>Creates a builder for a GET request to <paramref name="url"/>.</summary>
+    /// <param name="url">The absolute http or https URL</param>
+    /// <returns>A new builder</returns>
+    /// <exception cref="ArgumentException">See <see cref="HttpRequestBuilder(HttpMethod, string)"/></exception>
     public static HttpRequestBuilder Get(string url) => new(HttpMethod.Get, url);
+
+    /// <summary>Creates a builder for a PUT request to <paramref name="url"/>.</summary>
+    /// <param name="url">The absolute http or https URL</param>
+    /// <returns>A new builder</returns>
+    /// <exception cref="ArgumentException">See <see cref="HttpRequestBuilder(HttpMethod, string)"/></exception>
     public static HttpRequestBuilder Put(string url) => new(HttpMethod.Put, url);
+
+    /// <summary>Creates a builder for a DELETE request to <paramref name="url"/>.</summary>
+    /// <param name="url">The absolute http or https URL</param>
+    /// <returns>A new builder</returns>
+    /// <exception cref="ArgumentException">See <see cref="HttpRequestBuilder(HttpMethod, string)"/></exception>
     public static HttpRequestBuilder Delete(string url) => new(HttpMethod.Delete, url);
 }
 
