@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using DotNetDeployNotify.Core.Models;
+using DotNetDeployNotify.Utilities;
 using DotNetDeployNotify.Validation;
 
 namespace DotNetDeployNotify.Integration;
@@ -117,20 +118,20 @@ public class RetryableHttpClient
             // Check the endpoint's circuit breaker before attempting
             if (!circuitBreaker.CanExecute())
             {
-                _logger.LogWarning("Circuit breaker is open, failing fast for request: {Url}", url);
+                _logger.LogWarning("Circuit breaker is open, failing fast for request: {Url}", UrlRedactor.ForLog(url));
                 throw new CircuitOpenException("Circuit breaker is open and prevents execution");
             }
 
             try
             {
-                _logger.LogDebug("POST request attempt {Attempt}/{MaxRetries}: {Url}", attempt, _maxRetries, url);
+                _logger.LogDebug("POST request attempt {Attempt}/{MaxRetries}: {Url}", attempt, _maxRetries, UrlRedactor.ForLog(url));
 
                 var response = await _client.PostAsync(url, content);
                 var responseContent = await response.Content.ReadAsStringAsync();
 
                 if (response.IsSuccessStatusCode)
                 {
-                    _logger.LogDebug("POST succeeded: {Url} ({StatusCode})", url, response.StatusCode);
+                    _logger.LogDebug("POST succeeded: {Url} ({StatusCode})", UrlRedactor.ForLog(url), response.StatusCode);
                     circuitBreaker.RecordSuccess();
                     return new HttpResponse<string>
                     {
@@ -141,7 +142,7 @@ public class RetryableHttpClient
                     };
                 }
 
-                _logger.LogWarning("POST failed (attempt {Attempt}): {Url} returned {StatusCode}", attempt, url, response.StatusCode);
+                _logger.LogWarning("POST failed (attempt {Attempt}): {Url} returned {StatusCode}", attempt, UrlRedactor.ForLog(url), response.StatusCode);
 
                 if (!IsRetryable((int)response.StatusCode) || attempt == _maxRetries)
                 {
@@ -180,7 +181,7 @@ public class RetryableHttpClient
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "POST request exception (attempt {Attempt}): {Url}", attempt, url);
+                _logger.LogWarning(ex, "POST request exception (attempt {Attempt}): {Url}", attempt, UrlRedactor.ForLog(url));
                 circuitBreaker.RecordFailure();
 
                 if (attempt == _maxRetries)
@@ -196,7 +197,7 @@ public class RetryableHttpClient
             }
         }
 
-        _logger.LogError("Failed after {MaxRetries} attempts: {Url}", _maxRetries, url);
+        _logger.LogError("Failed after {MaxRetries} attempts: {Url}", _maxRetries, UrlRedactor.ForLog(url));
         return new HttpResponse<string>
         {
             IsSuccessful = false,

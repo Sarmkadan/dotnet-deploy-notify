@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DotNetDeployNotify.Core.Models;
 using DotNetDeployNotify.Integration;
+using DotNetDeployNotify.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetDeployNotify.Notifications;
@@ -72,7 +73,7 @@ public sealed class TeamsChannel : INotificationChannel
             var payload = BuildTeamsPayload(notification, target);
             var payloadJson = payload.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
 
-            _logger.LogDebug("Sending Teams notification to {WebhookUrl}", target.WebhookUrl);
+            _logger.LogDebug("Sending Teams notification to {WebhookUrl}", UrlRedactor.ForLog(target.WebhookUrl));
 
             // Send via webhook client
             var response = await _webhookClient.SendWebhookAsync(target.WebhookUrl, payloadJson, target.CustomHeaders, cancellationToken);

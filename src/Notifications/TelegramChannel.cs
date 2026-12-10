@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using DotNetDeployNotify.Core.Models;
 using DotNetDeployNotify.Integration;
+using DotNetDeployNotify.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace DotNetDeployNotify.Notifications;
@@ -86,7 +87,7 @@ public sealed class TelegramChannel : INotificationChannel
                 parse_mode = "HTML"
             });
 
-            _logger.LogDebug("Sending Telegram notification to {WebhookUrl}", target.WebhookUrl);
+            _logger.LogDebug("Sending Telegram notification to {WebhookUrl}", UrlRedactor.ForLog(target.WebhookUrl));
 
             // Telegram uses sendMessage method in the URL path
             var telegramUrl = target.WebhookUrl.EndsWith("/sendMessage")
