@@ -164,7 +164,7 @@ public static class ParallelBatchDispatcher
             StartedAt = DateTime.UtcNow
         };
 
-        var globalSemaphore = new SemaphoreSlim(4, 4);
+        using var globalSemaphore = new SemaphoreSlim(4, 4);
 
         // Process each notification in parallel
         var tasks = notifications.Select(async notification =>

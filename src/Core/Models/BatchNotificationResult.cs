@@ -14,6 +14,8 @@ namespace DotNetDeployNotify.Core.Models;
 /// </summary>
 public sealed class BatchNotificationResult
 {
+    private readonly object _syncRoot = new();
+
     /// <summary>Unique identifier for this batch result</summary>
     public string BatchId { get; set; } = string.Empty;
 
@@ -65,9 +67,17 @@ public sealed class BatchNotificationResult
         : 0;
 
     /// <summary>
-    /// Adds a notification result to the batch result
+    /// Adds a notification result to the batch result. Thread-safe: may be called concurrently from parallel dispatch.
     /// </summary>
     public void AddNotificationResult(NotificationResult result)
+    {
+        lock (_syncRoot)
+        {
+            AddNotificationResultCore(result);
+        }
+    }
+
+    private void AddNotificationResultCore(NotificationResult result)
     {
         PerNotificationResults.Add(result);
 

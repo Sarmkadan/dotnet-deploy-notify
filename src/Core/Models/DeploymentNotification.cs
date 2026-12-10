@@ -62,8 +62,14 @@ public sealed class DeploymentNotification
     /// <summary>Whether the notification has been processed</summary>
     public bool IsProcessed { get; set; }
 
+    private int _deliveryAttempts;
+
     /// <summary>Number of delivery attempts</summary>
-    public int DeliveryAttempts { get; set; }
+    public int DeliveryAttempts
+    {
+        get => Volatile.Read(ref _deliveryAttempts);
+        set => Volatile.Write(ref _deliveryAttempts, value);
+    }
 
     /// <summary>
     /// Validates the notification data for required fields.
@@ -91,7 +97,7 @@ public sealed class DeploymentNotification
     /// </summary>
     public void IncrementDeliveryAttempt()
     {
-        DeliveryAttempts++;
+        Interlocked.Increment(ref _deliveryAttempts);
     }
 
     /// <summary>

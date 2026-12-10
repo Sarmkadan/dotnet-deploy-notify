@@ -73,4 +73,30 @@ public class ParallelBatchDispatcherTests
         result.ErrorMessage.Should().Be("boom");
         result.ExceptionType.Should().Be(nameof(InvalidOperationException));
     }
+
+    [Fact]
+    public async Task SendBatchWithParallelismAsync_KeepsAllResultsAndCounters_WhenNotificationsCompleteConcurrently()
+    {
+        var notifications = Enumerable.Range(0, 200).Select(i => $"notif-{i}").ToList();
+
+        var batchResult = await ParallelBatchDispatcher.SendBatchWithParallelismAsync(
+            "batch-1",
+            notifications,
+            async notificationId =>
+            {
+                await Task.Yield();
+                return Enumerable.Range(0, 3).Select(channel => new NotificationResult
+                {
+                    NotificationId = notificationId,
+                    Channel = NotificationChannel.Slack,
+                    ConfigurationId = $"cfg-{channel}",
+                    Status = DeliveryStatus.Delivered
+                });
+            },
+            NullLogger.Instance);
+
+        batchResult.TotalDeliveryAttempts.Should().Be(600);
+        batchResult.SuccessfulDeliveries.Should().Be(600);
+        batchResult.PerNotificationResults.Should().HaveCount(600);
+    }
 }
