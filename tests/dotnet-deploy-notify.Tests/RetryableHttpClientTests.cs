@@ -225,7 +225,7 @@ public class RetryableHttpClientTests
                 {
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
                     {
-                        Content = new StringContent("{ \"retry_after\": 100 }")
+                        Content = new StringContent("{ \"retry_after\": 0.01 }")
                     });
                 }
 
@@ -488,5 +488,78 @@ public class RetryableHttpClientTests
         Assert.Equal((int)statusCode, response.StatusCode);
         Assert.Equal($"{(int)statusCode} client error", response.ErrorMessage);
         Assert.Equal(1, attemptCount); // Should have attempted exactly once
+    }
+
+    /// <summary>
+    /// Verifies that a Retry-After header carrying delta-seconds is read as that many seconds
+    /// </summary>
+    [Fact]
+    public async Task GetRetryAfterDelayAsync_DeltaSecondsHeader_ReturnsSeconds()
+    {
+        // Arrange
+        var client = new RetryableHttpClient(Substitute.For<HttpClient>(), _logger, circuitBreakers: NewBreakerRegistry());
+        var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        response.Headers.TryAddWithoutValidation("Retry-After", "7");
+
+        // Act
+        var delay = await client.GetRetryAfterDelayAsync(response, string.Empty);
+
+        // Assert
+        Assert.Equal(TimeSpan.FromSeconds(7), delay);
+    }
+
+    /// <summary>
+    /// Verifies that an RFC1123 Retry-After HTTP-date about 10 seconds ahead yields roughly 10 seconds of delay
+    /// (the date has one-second precision, so the remaining delay may be slightly less)
+    /// </summary>
+    [Fact]
+    public async Task GetRetryAfterDelayAsync_Rfc1123DateTenSecondsAhead_ReturnsRemainingDelay()
+    {
+        // Arrange
+        var client = new RetryableHttpClient(Substitute.For<HttpClient>(), _logger, circuitBreakers: NewBreakerRegistry());
+        var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        var httpDate = DateTimeOffset.UtcNow.AddSeconds(10).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        response.Headers.TryAddWithoutValidation("Retry-After", httpDate);
+
+        // Act
+        var delay = await client.GetRetryAfterDelayAsync(response, string.Empty);
+
+        // Assert
+        Assert.NotNull(delay);
+        Assert.InRange(delay!.Value.TotalSeconds, 8.0, 10.5);
+    }
+
+    /// <summary>
+    /// Verifies that Discord's float retry_after body field is read as seconds (1.5 -> 1500ms)
+    /// </summary>
+    [Fact]
+    public async Task GetRetryAfterDelayAsync_DiscordFractionalRetryAfter_ReturnsSecondsAsMilliseconds()
+    {
+        // Arrange
+        var client = new RetryableHttpClient(Substitute.For<HttpClient>(), _logger, circuitBreakers: NewBreakerRegistry());
+        var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+
+        // Act
+        var delay = await client.GetRetryAfterDelayAsync(response, "{\"retry_after\": 1.5}");
+
+        // Assert
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), delay);
+    }
+
+    /// <summary>
+    /// Verifies that a non-JSON body without a Retry-After header yields no delay
+    /// </summary>
+    [Fact]
+    public async Task GetRetryAfterDelayAsync_NonJsonBody_ReturnsNull()
+    {
+        // Arrange
+        var client = new RetryableHttpClient(Substitute.For<HttpClient>(), _logger, circuitBreakers: NewBreakerRegistry());
+        var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+
+        // Act
+        var delay = await client.GetRetryAfterDelayAsync(response, "<html>rate limited</html>");
+
+        // Assert
+        Assert.Null(delay);
     }
 }

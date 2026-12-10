@@ -212,43 +212,40 @@ public class RetryableHttpClient
     /// <param name="response">The HTTP response</param>
     /// <param name="responseContent">The response content as string</param>
     /// <returns>The delay to wait before retrying, or null if no valid Retry-After information is found</returns>
-    private async Task<TimeSpan?> GetRetryAfterDelayAsync(HttpResponseMessage response, string responseContent)
+    internal async Task<TimeSpan?> GetRetryAfterDelayAsync(HttpResponseMessage response, string responseContent)
     {
-        // First try the Retry-After header (standard HTTP header)
-        if (response.Headers.TryGetValues("Retry-After", out var retryAfterValues))
+        // First try the Retry-After header (standard HTTP header); the typed parser is culture-invariant
+        // and yields either a delta-seconds value or an HTTP-date
+        var retryAfter = response.Headers.RetryAfter;
+        if (retryAfter != null)
         {
-            var retryAfterHeader = retryAfterValues.FirstOrDefault();
-            if (retryAfterHeader != null)
+            if (retryAfter.Delta is { } delta)
             {
-                // Retry-After can be either a delay in seconds or an HTTP-date
-                if (long.TryParse(retryAfterHeader, out var retryAfterSeconds))
+                _logger.LogDebug("Retry-After header specifies {Delay} delay", delta);
+                return delta;
+            }
+
+            if (retryAfter.Date is { } retryAfterDate)
+            {
+                var delay = retryAfterDate - DateTimeOffset.UtcNow;
+                if (delay > TimeSpan.Zero)
                 {
-                    var delay = TimeSpan.FromSeconds(retryAfterSeconds);
-                    _logger.LogDebug("Retry-After header specifies {Delay} seconds delay", retryAfterSeconds);
+                    _logger.LogDebug("Retry-After header specifies HTTP-date delay: {Delay}", delay);
                     return delay;
-                }
-                else if (DateTime.TryParse(retryAfterHeader, out var retryAfterDate))
-                {
-                    var delay = retryAfterDate - DateTime.UtcNow;
-                    if (delay > TimeSpan.Zero)
-                    {
-                        _logger.LogDebug("Retry-After header specifies HTTP-date delay: {Delay}", delay);
-                        return delay;
-                    }
                 }
             }
         }
 
-        // Try Discord-specific retry_after field in JSON body
+        // Try Discord-specific retry_after field in JSON body (Discord API v10 sends seconds as a float)
         try
         {
-            var jsonDoc = JsonDocument.Parse(responseContent);
+            using var jsonDoc = JsonDocument.Parse(responseContent);
             if (jsonDoc.RootElement.TryGetProperty("retry_after", out var retryAfterElement))
             {
-                if (retryAfterElement.ValueKind == JsonValueKind.Number && retryAfterElement.TryGetInt64(out var retryAfterMs))
+                if (retryAfterElement.ValueKind == JsonValueKind.Number && retryAfterElement.TryGetDouble(out var retryAfterSeconds))
                 {
-                    var delay = TimeSpan.FromMilliseconds(retryAfterMs);
-                    _logger.LogDebug("Discord retry_after field specifies {Delay}ms delay", retryAfterMs);
+                    var delay = TimeSpan.FromSeconds(retryAfterSeconds);
+                    _logger.LogDebug("Discord retry_after field specifies {Delay} delay", delay);
                     return delay;
                 }
             }
