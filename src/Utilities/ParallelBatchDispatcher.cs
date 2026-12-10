@@ -46,7 +46,6 @@ public static class ParallelBatchDispatcher
         // Group configurations by channel type for better rate limiting
         var results = new ConcurrentBag<NotificationResult>();
         var groupedByChannel = channels
-            .Where(c => c.ShouldSendNotification(null)) // Filter based on channel settings
             .GroupBy(c => c.ChannelType)
             .OrderBy(g => g.Key.ToString());
 
