@@ -4,7 +4,9 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Net;
 using System.Text;
+using System.Text.Json;
 using DotNetDeployNotify.Core.Models;
 using DotNetDeployNotify.Integration;
 using Microsoft.Extensions.Logging;
@@ -67,8 +69,22 @@ public sealed class TelegramChannel : INotificationChannel
         {
             _logger.LogDebug("Preparing Telegram notification for {ProjectName}", notification.ProjectName);
 
+            var chatId = target.GetSetting("chatId");
+            if (string.IsNullOrWhiteSpace(chatId))
+            {
+                return NotificationResult.Failure("Telegram target requires a 'chatId' setting");
+            }
+
             // Build Telegram-specific text message
             var messageText = BuildTelegramMessage(notification, target);
+
+            // Telegram sendMessage expects a JSON body with chat_id, text and parse_mode
+            var requestBody = JsonSerializer.Serialize(new
+            {
+                chat_id = chatId,
+                text = messageText,
+                parse_mode = "HTML"
+            });
 
             _logger.LogDebug("Sending Telegram notification to {WebhookUrl}", target.WebhookUrl);
 
@@ -78,7 +94,7 @@ public sealed class TelegramChannel : INotificationChannel
                 : $"{target.WebhookUrl.TrimEnd('/')}/sendMessage";
 
             // Send via webhook client
-            var response = await _webhookClient.SendWebhookAsync(telegramUrl, messageText, target.CustomHeaders, cancellationToken);
+            var response = await _webhookClient.SendWebhookAsync(telegramUrl, requestBody, target.CustomHeaders, cancellationToken);
 
             if (response.IsSuccessful)
             {
@@ -118,7 +134,7 @@ public sealed class TelegramChannel : INotificationChannel
         };
 
         // Main header
-        message.AppendLine($"<b>{statusEmoji} {notification.ProjectName} v{notification.Version}</b>");
+        message.AppendLine($"<b>{statusEmoji} {Escape(notification.ProjectName)} v{Escape(notification.Version)}</b>");
         message.AppendLine();
 
         // Status and message
@@ -132,18 +148,19 @@ public sealed class TelegramChannel : INotificationChannel
         };
 
         message.AppendLine($"<b>Status:</b> {statusText}");
-        message.AppendLine($"<b>Message:</b> {notification.Message}");
+        message.AppendLine($"<b>Message:</b> {Escape(notification.Message)}");
         message.AppendLine();
 
         // Environment
-        message.AppendLine($"<b>Environment:</b> {notification.TargetEnvironment}");
-        message.AppendLine($"<b>Branch:</b> {notification.BranchName}");
+        message.AppendLine($"<b>Environment:</b> {Escape(notification.TargetEnvironment.ToString())}");
+        message.AppendLine($"<b>Branch:</b> {Escape(notification.BranchName)}");
 
         // Commit information if enabled
         if (target.GetSetting("includeCommitDetails") != "false" && !string.IsNullOrWhiteSpace(notification.CommitHash))
         {
-            message.AppendLine($"<b>Commit:</b> `{notification.CommitHash[..8]}`");
-            message.AppendLine($"<b>Author:</b> {notification.CommitAuthor}");
+            var shortHash = notification.CommitHash[..Math.Min(8, notification.CommitHash.Length)];
+            message.AppendLine($"<b>Commit:</b> <code>{Escape(shortHash)}</code>");
+            message.AppendLine($"<b>Author:</b> {Escape(notification.CommitAuthor)}");
         }
 
         // Duration if available
@@ -155,14 +172,14 @@ public sealed class TelegramChannel : INotificationChannel
         // Repository URL if available
         if (!string.IsNullOrWhiteSpace(notification.RepositoryUrl))
         {
-            message.AppendLine($"<b>Repository:</b> {notification.RepositoryUrl}");
+            message.AppendLine($"<b>Repository:</b> {Escape(notification.RepositoryUrl)}");
         }
 
         // Build URL if available
         if (!string.IsNullOrWhiteSpace(notification.BuildUrl))
         {
             message.AppendLine();
-            message.AppendLine($"<a href=\"{notification.BuildUrl}\">View Build Details</a>");
+            message.AppendLine($"<a href=\"{Escape(notification.BuildUrl)}\">View Build Details</a>");
         }
 
         // Timestamp
@@ -171,4 +188,10 @@ public sealed class TelegramChannel : INotificationChannel
 
         return message.ToString();
     }
+
+    /// <summary>
+    /// HTML-encodes a value interpolated into the Telegram HTML message so that
+    /// '&lt;', '&gt;', '&amp;' and quotes in user-supplied text cannot break the markup.
+    /// </summary>
+    private static string Escape(string value) => WebUtility.HtmlEncode(value);
 }
