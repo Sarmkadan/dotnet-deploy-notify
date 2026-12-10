@@ -164,17 +164,28 @@ public class WebhookDispatcher : IWebhookDispatcher
         {
             var stopwatch = Stopwatch.StartNew();
 
-            var content = new StringContent(
-                payload.ToJson(),
-                System.Text.Encoding.UTF8,
-                "application/json");
-
-            // Add custom headers
-            foreach (var header in headers ?? new Dictionary<string, string>())
+            using var request = new HttpRequestMessage(HttpMethod.Post, webhookUrl)
             {
-                if (!content.Headers.Contains(header.Key))
+                Content = new StringContent(
+                    payload.ToJson(),
+                    System.Text.Encoding.UTF8,
+                    "application/json")
+            };
+
+            // Content-* headers describe the body; everything else (Authorization, X-Api-Key,
+            // User-Agent, custom signatures) is a request header
+            foreach (var header in headers)
+            {
+                if (header.Key.StartsWith("Content-", StringComparison.OrdinalIgnoreCase))
                 {
-                    content.Headers.Add(header.Key, header.Value);
+                    if (!request.Content.Headers.Contains(header.Key))
+                    {
+                        request.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                    }
+                }
+                else
+                {
+                    request.Headers.TryAddWithoutValidation(header.Key, header.Value);
                 }
             }
 
@@ -187,7 +198,7 @@ public class WebhookDispatcher : IWebhookDispatcher
                 targetHost,
                 1);
 
-            var response = await _httpClient.PostAsync(webhookUrl, content, cts.Token);
+            using var response = await _httpClient.SendAsync(request, cts.Token);
             var responseContent = await response.Content.ReadAsStringAsync();
 
             if (response.IsSuccessStatusCode)
@@ -215,7 +226,8 @@ public class WebhookDispatcher : IWebhookDispatcher
                 ElapsedTime = stopwatch.Elapsed
             };
 
-            return httpResponse.ToNotificationResult(payload.EventId, NotificationChannel.Webhook, string.Empty);
+            // ConfigurationId is non-empty by contract; SendToWebhookAsync overwrites it with the real config Id
+            return httpResponse.ToNotificationResult(payload.EventId, NotificationChannel.Webhook, NotificationChannel.Webhook.ToString());
         }
         catch (OperationCanceledException ex)
         {
