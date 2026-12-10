@@ -108,6 +108,12 @@ public sealed class NotificationTarget
     public string TargetId { get; init; }
 
     /// <summary>
+    /// Gets the channel type this target is meant for. Null means no type was set, and no channel
+    /// matches such a target during dispatch.
+    /// </summary>
+    public NotificationChannel? ChannelType { get; init; }
+
+    /// <summary>
     /// Gets custom headers to include in the HTTP request
     /// </summary>
     public Dictionary<string, string> CustomHeaders { get; } = new();

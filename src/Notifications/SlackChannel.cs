@@ -82,7 +82,7 @@ public sealed class SlackChannel : INotificationChannel
     /// <param name="target">The notification target to check</param>
     /// <returns>True if this channel can handle the target, false otherwise</returns>
     public bool CanHandle(NotificationTarget target) =>
-        target != null && !string.IsNullOrWhiteSpace(target.WebhookUrl);
+        target != null && target.ChannelType == ChannelType && !string.IsNullOrWhiteSpace(target.WebhookUrl);
 
     /// <summary>
     /// Sends a deployment notification to Slack

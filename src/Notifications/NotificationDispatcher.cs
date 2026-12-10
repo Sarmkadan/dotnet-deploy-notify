@@ -66,6 +66,10 @@ public sealed class NotificationDispatcher
                 var result = await SendToChannelAsync(notification, target, cancellationToken);
                 results.Add(result);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error sending notification to channel");
@@ -124,6 +128,10 @@ public sealed class NotificationDispatcher
 
                 _logger.LogWarning("Channel {ChannelName} failed to send: {Error}",
                     channel.Name, result.ErrorMessage ?? "Unknown error");
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
