@@ -11,6 +11,7 @@ using DotNetDeployNotify.Core.Models;
 using DotNetDeployNotify.Utilities;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using NullLogger = Microsoft.Extensions.Logging.Abstractions.NullLogger;
 using Xunit;
 
 namespace DotNetDeployNotify.Tests;

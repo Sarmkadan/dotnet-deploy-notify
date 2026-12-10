@@ -9,7 +9,7 @@ namespace DotNetDeployNotify.Caching;
 /// <summary>
 /// Cache entry with expiration support
 /// </summary>
-public sealed class CacheEntry<T>
+public sealed class CacheEntry<T> : IExpirableEntry
 {
     /// <summary>
     /// Gets or sets the cached value.
@@ -111,21 +111,37 @@ public sealed class CacheStatistics
 /// <summary>
 /// Default in-memory cache implementation
 /// </summary>
-public sealed class MemoryCacheService : ICacheService
+public sealed class MemoryCacheService : ICacheService, IDisposable
 {
+    private static readonly TimeSpan DefaultCleanupInterval = TimeSpan.FromMinutes(1);
+
     private readonly Dictionary<string, object> _cache = new();
     private readonly ILogger<MemoryCacheService> _logger;
     private readonly TimeSpan _defaultTtl;
+    private readonly TimeSpan _cleanupInterval;
+    private readonly TimeProvider _timeProvider;
+    private readonly CancellationTokenSource _cleanupCts = new();
     private long _hits;
     private long _misses;
     private DateTime _lastCleanup = DateTime.UtcNow;
+    private int _disposed;
 
     public int Count => _cache.Count;
 
     public MemoryCacheService(ILogger<MemoryCacheService> logger)
+        : this(logger, DefaultCleanupInterval)
+    {
+    }
+
+    /// <summary>
+    /// Creates a cache with a custom sweep interval and clock, for testing.
+    /// </summary>
+    internal MemoryCacheService(ILogger<MemoryCacheService> logger, TimeSpan cleanupInterval, TimeProvider? timeProvider = null)
     {
         _logger = logger;
         _defaultTtl = TimeSpan.FromMinutes(5);
+        _cleanupInterval = cleanupInterval;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         StartCleanupTask();
     }
 
@@ -158,6 +174,7 @@ public sealed class MemoryCacheService : ICacheService
 
     public void Set<T>(string key, T value, TimeSpan? ttl = null)
     {
+        ArgumentException.ThrowIfNullOrEmpty(key);
         var expiresAt = DateTime.UtcNow.Add(ttl ?? _defaultTtl);
 
         lock (_cache)
@@ -208,41 +225,64 @@ public sealed class MemoryCacheService : ICacheService
     }
 
     /// <summary>
-    /// Periodically removes expired entries from the cache
+    /// Stops the background cleanup loop. Safe to call more than once. Entries already in the cache
+    /// remain readable but are no longer swept automatically.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _cleanupCts.Cancel();
+        _cleanupCts.Dispose();
+    }
+
+    /// <summary>
+    /// Periodically removes expired entries from the cache until disposed
     /// </summary>
     private void StartCleanupTask()
     {
-        var cleanupTask = Task.Run(async () =>
+        var token = _cleanupCts.Token;
+        _ = Task.Run(async () =>
         {
-            while (true)
+            try
             {
-                try
+                while (true)
                 {
-                    await Task.Delay(TimeSpan.FromMinutes(1));
+                    await Task.Delay(_cleanupInterval, _timeProvider, token);
 
-                    lock (_cache)
+                    try
                     {
-                        var expiredKeys = _cache
-                            .Where(kvp => kvp.Value is IExpirableEntry && ((IExpirableEntry)kvp.Value).IsExpired)
-                            .Select(kvp => kvp.Key)
-                            .ToList();
-
-                        foreach (var key in expiredKeys)
+                        lock (_cache)
                         {
-                            _cache.Remove(key);
-                        }
+                            var expiredKeys = _cache
+                                .Where(kvp => kvp.Value is IExpirableEntry && ((IExpirableEntry)kvp.Value).IsExpired)
+                                .Select(kvp => kvp.Key)
+                                .ToList();
 
-                        if (expiredKeys.Any())
-                        {
-                            _lastCleanup = DateTime.UtcNow;
-                            _logger.LogDebug("Cleaned up {Count} expired cache entries", expiredKeys.Count);
+                            foreach (var key in expiredKeys)
+                            {
+                                _cache.Remove(key);
+                            }
+
+                            if (expiredKeys.Any())
+                            {
+                                _lastCleanup = DateTime.UtcNow;
+                                _logger.LogDebug("Cleaned up {Count} expired cache entries", expiredKeys.Count);
+                            }
                         }
                     }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Cache cleanup task failed");
+                    }
                 }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Cache cleanup task failed");
-                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Disposed: the loop ends here.
             }
         });
     }
