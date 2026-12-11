@@ -72,7 +72,7 @@ public sealed class NotificationResult
     /// </summary>
     public void MarkAsSuccessful(int statusCode, string responseBody)
     {
-        ArgumentException.ThrowIfNullOrEmpty(responseBody);
+        ArgumentNullException.ThrowIfNull(responseBody);
         Status = DeliveryStatus.Delivered;
         HttpStatusCode = statusCode;
         ResponseBody = responseBody;
