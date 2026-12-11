@@ -99,13 +99,18 @@ public class RetryableHttpClient
     }
 
     /// <summary>
-    /// Sends a POST request with automatic retry on failure
+    /// Sends a POST request with automatic retry on failure. Every attempt counts against <c>maxRetries</c>,
+    /// including a 429 response that is retried after its Retry-After delay: that path waits and then continues
+    /// the loop, so it uses up one attempt just like a backoff retry.
     /// </summary>
     /// <param name="url">The URL to send the POST request to</param>
     /// <param name="content">The HTTP content to send</param>
+    /// <param name="cancellationToken">Cancels the request, the response read and any backoff or Retry-After wait.
+    /// Cancellation is rethrown and is not recorded as a circuit-breaker failure</param>
     /// <returns>HTTP response with status and content</returns>
     /// <exception cref="CircuitOpenException">Thrown when the circuit breaker is open and prevents execution</exception>
-    public async Task<HttpResponse<string>> PostWithRetryAsync(string url, HttpContent content)
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    public async Task<HttpResponse<string>> PostWithRetryAsync(string url, HttpContent content, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(url);
         ArgumentNullException.ThrowIfNull(content);
@@ -126,8 +131,8 @@ public class RetryableHttpClient
             {
                 _logger.LogDebug("POST request attempt {Attempt}/{MaxRetries}: {Url}", attempt, _maxRetries, UrlRedactor.ForLog(url));
 
-                var response = await _client.PostAsync(url, content);
-                var responseContent = await response.Content.ReadAsStringAsync();
+                using var response = await _client.PostAsync(url, content, cancellationToken);
+                var responseContent = await response.Content.ReadAsStringAsync(cancellationToken);
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -165,7 +170,7 @@ public class RetryableHttpClient
                         // Cap the delay at 30 seconds to prevent excessive waiting
                         var cappedDelay = TimeSpan.FromMilliseconds(Math.Min(retryAfterDelay.Value.TotalMilliseconds, TimeSpan.FromSeconds(30).TotalMilliseconds));
                         _logger.LogInformation("Rate limited with Retry-After header/body, waiting {Delay}ms before retry", cappedDelay.TotalMilliseconds);
-                        await Task.Delay(cappedDelay);
+                        await Task.Delay(cappedDelay, cancellationToken);
                         // Don't count 429 against circuit breaker failure count
                         circuitBreaker.RecordSuccess(); // Reset failure count since we're respecting the rate limit
                         continue;
@@ -176,8 +181,13 @@ public class RetryableHttpClient
                 if (attempt < _maxRetries)
                 {
                     var delay = _retryDelay.Multiply(Math.Pow(2, attempt - 1));
-                    await Task.Delay(delay);
+                    await Task.Delay(delay, cancellationToken);
                 }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Caller cancellation (shutdown, timeout) is not an endpoint failure: propagate without touching the breaker
+                throw;
             }
             catch (Exception ex)
             {

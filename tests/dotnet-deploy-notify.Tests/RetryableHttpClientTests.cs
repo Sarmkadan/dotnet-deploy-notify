@@ -358,9 +358,10 @@ public class RetryableHttpClientTests
         var logger = new TestLogger();
         var client = new RetryableHttpClient(mockHttp, logger, maxRetries: 3, retryDelay: TimeSpan.FromMilliseconds(10), circuitBreakers: NewBreakerRegistry());
 
+        // A fresh response per call: each attempt disposes its response, so a shared instance would be unusable on retry
         mockHttp
             .SendAsync(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            .Returns(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)
             {
                 Content = new StringContent("Internal server error occurred")
             }));
@@ -488,6 +489,50 @@ public class RetryableHttpClientTests
         Assert.Equal((int)statusCode, response.StatusCode);
         Assert.Equal($"{(int)statusCode} client error", response.ErrorMessage);
         Assert.Equal(1, attemptCount); // Should have attempted exactly once
+    }
+
+    /// <summary>
+    /// Verifies that cancelling during the backoff wait ends a call against an endpoint that returns 503 forever
+    /// promptly with OperationCanceledException, and that the cancellation does not open the circuit breaker
+    /// </summary>
+    [Fact]
+    public async Task PostWithRetryAsync_CancelledDuringBackoff_ThrowsWithoutRecordingBreakerFailure()
+    {
+        // Arrange
+        using var handler = new ServiceUnavailableHandler();
+        using var httpClient = new HttpClient(handler);
+        // Threshold 1: a single recorded failure would open the breaker, so Closed proves no failure was counted
+        var breakers = new CircuitBreakerRegistry(failureThreshold: 1, loggerFactory: NullLoggerFactory.Instance);
+        var client = new RetryableHttpClient(httpClient, new TestLogger(), maxRetries: 5, retryDelay: TimeSpan.FromSeconds(10), circuitBreakers: breakers);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        // Act
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.PostWithRetryAsync("https://example.com/api/test", new StringContent("{}"), cts.Token));
+        stopwatch.Stop();
+
+        // Assert
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"Cancellation took {stopwatch.Elapsed}");
+        Assert.Equal(CircuitBreaker.State.Closed, breakers.GetOrAdd("https://example.com").CurrentState);
+        Assert.Equal(1, handler.RequestCount); // Only the first attempt ran before the backoff wait was cancelled
+    }
+
+    /// <summary>
+    /// Test handler that answers every request with 503 Service Unavailable and counts the requests it receives
+    /// </summary>
+    private sealed class ServiceUnavailableHandler : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent("Service temporarily unavailable")
+            });
+        }
     }
 
     /// <summary>
