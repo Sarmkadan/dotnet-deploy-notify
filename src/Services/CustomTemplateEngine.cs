@@ -57,7 +57,8 @@ public sealed class CustomTemplateEngine : ICustomTemplateEngine
     private readonly ILogger<CustomTemplateEngine> _logger;
 
     private static readonly Regex VariablePattern   = new(@"\{\{(\w+)(?:\s*\|\s*(\w+))?\}\}", RegexOptions.Compiled);
-    private static readonly Regex ConditionalPattern = new(@"\{\{#if\s+(\w+)\s*==\s*""([^""]*)""\s*\}\}(.*?)\{\{/if\}\}", RegexOptions.Compiled | RegexOptions.Singleline);
+    // Body may not contain another {{#if, so only innermost blocks match; outer blocks match on a later pass
+    private static readonly Regex ConditionalPattern = new(@"\{\{#if\s+(\w+)\s*==\s*""([^""]*)""\s*\}\}((?:(?!\{\{#if\s).)*?)\{\{/if\}\}", RegexOptions.Compiled | RegexOptions.Singleline);
 
     private readonly Dictionary<string, Func<DeploymentNotification, string>> _builtins =
         new(StringComparer.OrdinalIgnoreCase)
@@ -300,17 +301,24 @@ public sealed class CustomTemplateEngine : ICustomTemplateEngine
         DeploymentNotification notification,
         Dictionary<string, string>? customVariables)
     {
-        return ConditionalPattern.Replace(content, match =>
+        // Each pass resolves the innermost blocks; repeat until no block remains so nested blocks resolve outside-in
+        var result = content;
+        while (ConditionalPattern.IsMatch(result))
         {
-            var varName       = match.Groups[1].Value;
-            var expectedValue = match.Groups[2].Value;
-            var innerContent  = match.Groups[3].Value;
+            result = ConditionalPattern.Replace(result, match =>
+            {
+                var varName       = match.Groups[1].Value;
+                var expectedValue = match.Groups[2].Value;
+                var innerContent  = match.Groups[3].Value;
 
-            var actualValue = ResolveValue(varName, notification, customVariables);
-            return string.Equals(actualValue, expectedValue, StringComparison.OrdinalIgnoreCase)
-                ? innerContent
-                : string.Empty;
-        });
+                var actualValue = ResolveValue(varName, notification, customVariables);
+                return string.Equals(actualValue, expectedValue, StringComparison.OrdinalIgnoreCase)
+                    ? innerContent
+                    : string.Empty;
+            });
+        }
+
+        return result;
     }
 
     private string ResolveVariables(
@@ -322,6 +330,11 @@ public sealed class CustomTemplateEngine : ICustomTemplateEngine
         {
             var varName    = match.Groups[1].Value;
             var filterName = match.Groups[2].Success ? match.Groups[2].Value : null;
+
+            // Unknown variables keep their original placeholder untouched, filter included
+            if ((customVariables == null || !customVariables.ContainsKey(varName)) && !_builtins.ContainsKey(varName))
+                return match.Value;
+
             var value      = ResolveValue(varName, notification, customVariables);
 
             if (filterName != null && Filters.TryGetValue(filterName, out var filter))
@@ -345,7 +358,7 @@ public sealed class CustomTemplateEngine : ICustomTemplateEngine
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error resolving variable {Variable}", varName);
-                return $"{{ERROR:{varName}}}";
+                return $"{{{{ERROR:{varName}}}}}";
             }
         }
 

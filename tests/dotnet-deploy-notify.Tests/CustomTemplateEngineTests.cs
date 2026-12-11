@@ -338,6 +338,175 @@ public class CustomTemplateEngineTests
         result.Should().Contain("OK");
     }
 
+    /// <summary>
+    /// Tests that nested conditional blocks render the inner content when both conditions match,
+    /// and that the inner closing tag is not left behind as literal text.
+    /// </summary>
+    [Fact]
+    public void RenderInline_NestedConditionals_RendersInnerWhenBothMatch()
+    {
+        var notification = CreateNotification();
+        notification.Status = BuildStatus.Success;
+        notification.BranchName = "main";
+
+        var result = _engine.RenderInline(
+            "{{#if Status == \"Success\"}}A{{#if Branch == \"main\"}}B{{/if}}C{{/if}}",
+            notification);
+
+        result.Should().Be("ABC");
+    }
+
+    /// <summary>
+    /// Tests that an inner conditional that does not match removes only its own block
+    /// while the surrounding outer content still renders.
+    /// </summary>
+    [Fact]
+    public void RenderInline_NestedConditionals_HidesInnerWhenInnerDoesNotMatch()
+    {
+        var notification = CreateNotification();
+        notification.Status = BuildStatus.Success;
+        notification.BranchName = "dev";
+
+        var result = _engine.RenderInline(
+            "{{#if Status == \"Success\"}}A{{#if Branch == \"main\"}}B{{/if}}C{{/if}}",
+            notification);
+
+        result.Should().Be("AC");
+    }
+
+    /// <summary>
+    /// Tests that when the outer conditional does not match, the whole nested block is removed
+    /// and no fragments of the inner block leak into the output.
+    /// </summary>
+    [Fact]
+    public void RenderInline_NestedConditionals_HidesEverythingWhenOuterDoesNotMatch()
+    {
+        var notification = CreateNotification();
+        notification.Status = BuildStatus.Failed;
+        notification.BranchName = "main";
+
+        var result = _engine.RenderInline(
+            "{{#if Status == \"Success\"}}A{{#if Branch == \"main\"}}B{{/if}}C{{/if}}",
+            notification);
+
+        result.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that <see cref="CustomTemplateEngine.ValidateTemplate(string)"/> accepts well-formed nested conditional blocks.
+    /// </summary>
+    [Fact]
+    public void ValidateTemplate_NestedConditionals_IsValid()
+    {
+        var (isValid, errors) = _engine.ValidateTemplate(
+            "{{#if Status == \"Success\"}}A{{#if Branch == \"main\"}}B{{/if}}C{{/if}}");
+
+        isValid.Should().BeTrue();
+        errors.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that <see cref="CustomTemplateEngine.ValidateTemplate(string)"/> reports a stray closing tag
+    /// that has no matching opening tag.
+    /// </summary>
+    [Fact]
+    public void ValidateTemplate_StrayClosingTag_ReturnsError()
+    {
+        var (isValid, errors) = _engine.ValidateTemplate("text{{/if}}");
+
+        isValid.Should().BeFalse();
+        errors.Should().ContainSingle(e => e.Contains("Unbalanced"));
+    }
+
+    /// <summary>
+    /// Tests that a conditional comparing against an empty string renders its body when the variable is empty.
+    /// </summary>
+    [Fact]
+    public void RenderInline_ConditionalEmptyStringComparison_ShowsWhenValueIsEmpty()
+    {
+        var notification = CreateNotification();
+        notification.Message = string.Empty;
+
+        var result = _engine.RenderInline(
+            "{{#if Message == \"\"}}No details provided{{/if}}",
+            notification);
+
+        result.Should().Be("No details provided");
+    }
+
+    /// <summary>
+    /// Tests that a conditional comparing against an empty string hides its body when the variable has a value.
+    /// </summary>
+    [Fact]
+    public void RenderInline_ConditionalEmptyStringComparison_HidesWhenValueIsPresent()
+    {
+        var notification = CreateNotification();
+        notification.Message = "Deployed OK";
+
+        var result = _engine.RenderInline(
+            "{{#if Message == \"\"}}No details provided{{/if}}",
+            notification);
+
+        result.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that conditional bodies spanning several lines are kept intact, since the body
+    /// pattern is compiled with <c>RegexOptions.Singleline</c>.
+    /// </summary>
+    [Fact]
+    public void RenderInline_ConditionalMultiLineBody_KeepsAllLines()
+    {
+        var notification = CreateNotification();
+        notification.Status = BuildStatus.Success;
+
+        var result = _engine.RenderInline(
+            "{{#if Status == \"Success\"}}line one\nline two\nline three{{/if}}",
+            notification);
+
+        result.Should().Be("line one\nline two\nline three");
+    }
+
+    // ─── RenderInline – unknown names and failures ──────────────────────────
+
+    /// <summary>
+    /// Tests that an unknown variable keeps its placeholder even when a filter is applied to it,
+    /// rather than having the filter transform the placeholder text.
+    /// </summary>
+    [Fact]
+    public void RenderInline_UnknownVariableWithFilter_LeavesPlaceholderUnchanged()
+    {
+        var result = _engine.RenderInline("{{Missing | upper}}", CreateNotification());
+
+        result.Should().Be("{{Missing | upper}}");
+    }
+
+    /// <summary>
+    /// Tests that an unknown filter name is ignored and the variable value is rendered unfiltered.
+    /// </summary>
+    [Fact]
+    public void RenderInline_UnknownFilter_RendersValueUnfiltered()
+    {
+        var result = _engine.RenderInline("{{ProjectName | reverse}}", CreateNotification());
+
+        result.Should().Be("TestApp");
+    }
+
+    /// <summary>
+    /// Tests that a built-in getter that throws renders as an <c>{{ERROR:Name}}</c> placeholder
+    /// instead of failing the whole render.
+    /// </summary>
+    [Fact]
+    public void RenderInline_BuiltinGetterThrows_EmitsErrorPlaceholder()
+    {
+        var notification = CreateNotification();
+        notification.CommitHash = null!; // CommitHashShort slices CommitHash and throws on null
+
+        var result = _engine.RenderInline("Hash: {{CommitHashShort}}", notification);
+
+        result.Should().Be("Hash: {{ERROR:CommitHashShort}}");
+    }
+
     // ─── Render (named template) ────────────────────────────────────────────
 
     /// <summary>
