@@ -17,6 +17,13 @@ public class RetryPolicy
     public TimeSpan MaxDelay { get; set; } = TimeSpan.FromSeconds(30);
     public Func<Exception, bool>? ShouldRetry { get; set; }
 
+    /// <summary>
+    /// When true, each retry delay grows by a random amount between 0% and 50% of the
+    /// computed backoff before being capped at <see cref="MaxDelay"/>. Defaults to false,
+    /// which keeps delays deterministic.
+    /// </summary>
+    public bool UseJitter { get; set; }
+
     public override string ToString()
     {
         return $"RetryPolicy {{ MaxAttempts = {MaxAttempts}, InitialDelay = {InitialDelay}, BackoffMultiplier = {BackoffMultiplier}, MaxDelay = {MaxDelay}, ShouldRetry = {(ShouldRetry != null ? "assigned" : "null")} }}";
@@ -38,9 +45,49 @@ public class RetryHelper
     /// <summary>
     /// Executes an operation with retry logic
     /// </summary>
-    public async Task<T> ExecuteAsync<T>(
+    public Task<T> ExecuteAsync<T>(
         Func<Task<T>> operation,
         RetryPolicy? policy = null)
+    {
+        return ExecuteAsync(_ => operation(), policy, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Executes an operation with retry logic, passing <paramref name="cancellationToken"/> to the operation
+    /// </summary>
+    /// <param name="operation">The operation to execute; receives the cancellation token</param>
+    /// <param name="policy">The retry policy; null uses default values</param>
+    /// <param name="cancellationToken">Cancels the operation and any backoff delay</param>
+    /// <returns>The result of the first successful attempt</returns>
+    /// <exception cref="OperationCanceledException">Thrown without further retries when the token is cancelled</exception>
+    public Task<T> ExecuteAsync<T>(
+        Func<CancellationToken, Task<T>> operation,
+        RetryPolicy? policy = null,
+        CancellationToken cancellationToken = default)
+    {
+        return ExecuteCoreAsync(operation, policy, cancellationToken);
+    }
+
+    /// <summary>
+    /// Executes an operation with retry logic, cancelling backoff delays when <paramref name="cancellationToken"/> is cancelled
+    /// </summary>
+    /// <param name="operation">The operation to execute</param>
+    /// <param name="policy">The retry policy; null uses default values</param>
+    /// <param name="cancellationToken">Cancels any backoff delay between attempts</param>
+    /// <returns>The result of the first successful attempt</returns>
+    /// <exception cref="OperationCanceledException">Thrown without further retries when the token is cancelled</exception>
+    public Task<T> ExecuteAsync<T>(
+        Func<Task<T>> operation,
+        RetryPolicy? policy,
+        CancellationToken cancellationToken)
+    {
+        return ExecuteCoreAsync(_ => operation(), policy, cancellationToken);
+    }
+
+    private async Task<T> ExecuteCoreAsync<T>(
+        Func<CancellationToken, Task<T>> operation,
+        RetryPolicy? policy,
+        CancellationToken cancellationToken)
     {
         policy ??= new RetryPolicy();
 
@@ -51,10 +98,15 @@ public class RetryHelper
                 _logger.LogDebug("Executing operation (attempt {Attempt}/{MaxAttempts})",
                     attempt, policy.MaxAttempts);
 
-                return await operation();
+                return await operation(cancellationToken);
             }
             catch (Exception ex)
             {
+                if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+
                 if (attempt == policy.MaxAttempts ||
                     (policy.ShouldRetry is not null && !policy.ShouldRetry(ex)))
                 {
@@ -66,7 +118,7 @@ public class RetryHelper
                 _logger.LogWarning("Operation failed (attempt {Attempt}), retrying in {Delay}ms",
                     attempt, delay.TotalMilliseconds);
 
-                await Task.Delay(delay);
+                await Task.Delay(delay, cancellationToken);
             }
         }
 
@@ -107,7 +159,14 @@ public class RetryHelper
     private TimeSpan CalculateDelay(int attemptNumber, RetryPolicy policy)
     {
         var exponentialDelay = policy.InitialDelay.Multiply(Math.Pow(policy.BackoffMultiplier, attemptNumber - 1));
-        var cappedDelay = TimeSpan.FromMilliseconds(Math.Min(exponentialDelay.TotalMilliseconds, policy.MaxDelay.TotalMilliseconds));
+        var delayMs = exponentialDelay.TotalMilliseconds;
+
+        if (policy.UseJitter)
+        {
+            delayMs += Random.Shared.NextDouble() * 0.5 * delayMs;
+        }
+
+        var cappedDelay = TimeSpan.FromMilliseconds(Math.Min(delayMs, policy.MaxDelay.TotalMilliseconds));
         return cappedDelay;
     }
 }
