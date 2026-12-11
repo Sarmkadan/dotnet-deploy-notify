@@ -81,8 +81,10 @@ public static class DependencyInjection
             .ValidateOnStart();
 
         // Deployment history tracking: file-backed when UseFileHistory(path) was configured, in-memory otherwise
-        services.AddSingleton<IDeploymentHistoryRepository>(_ => notificationServicesOptions.HistoryFilePath is { } historyFilePath
-            ? new JsonFileDeploymentHistoryRepository(historyFilePath)
+        services.AddSingleton<IDeploymentHistoryRepository>(sp => notificationServicesOptions.HistoryFilePath is { } historyFilePath
+            ? new JsonFileDeploymentHistoryRepository(
+                historyFilePath,
+                sp.GetRequiredService<IOptions<DotnetDeployNotifyOptions>>().Value.HistoryMaxEntries)
             : new InMemoryDeploymentHistoryRepository());
         services.AddSingleton<IDeploymentHistoryService, DeploymentHistoryService>();
 

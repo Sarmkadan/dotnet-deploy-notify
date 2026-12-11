@@ -104,28 +104,43 @@ public sealed class InMemoryDeploymentHistoryRepository : IDeploymentHistoryRepo
 /// JSON-file-backed implementation of <see cref="IDeploymentHistoryRepository"/>. The whole history is
 /// held in a single file as a JSON array; every write reads the current file, appends in memory, then
 /// replaces the file atomically via a temp-file-and-rename so a crash mid-write cannot corrupt existing
-/// history. A per-instance semaphore serialises concurrent access from within the same process
+/// history. A per-instance semaphore serialises concurrent access from within the same process.
+/// When a file cannot be parsed it is moved aside to <c>&lt;path&gt;.corrupt-&lt;timestamp&gt;</c> and the
+/// history starts empty, so a damaged file does not block every later write
 /// </summary>
 public sealed class JsonFileDeploymentHistoryRepository : IDeploymentHistoryRepository
 {
     private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true };
 
     private readonly string _filePath;
+    private readonly int? _maxEntries;
     private readonly SemaphoreSlim _fileLock = new(1, 1);
 
     /// <summary>
     /// Initialises the repository against the given JSON history file. The file (and its parent
     /// directory) is created lazily on first write and does not need to exist beforehand
     /// </summary>
+    /// <param name="filePath">Path of the JSON history file</param>
+    /// <param name="maxEntries">
+    /// Maximum number of entries kept in the file, or <see langword="null"/> for unlimited. When set,
+    /// each <see cref="AddAsync"/> drops the oldest entries by <see cref="DeploymentHistoryEntry.DeployedAt"/>
+    /// so the file holds only the newest <paramref name="maxEntries"/> records
+    /// </param>
     /// <exception cref="ArgumentException">Thrown when <paramref name="filePath"/> is <see langword="null"/> or empty</exception>
-    public JsonFileDeploymentHistoryRepository(string filePath)
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxEntries"/> is less than 1</exception>
+    public JsonFileDeploymentHistoryRepository(string filePath, int? maxEntries = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(filePath);
+        if (maxEntries is < 1)
+            throw new ArgumentOutOfRangeException(nameof(maxEntries), maxEntries, "Max entries must be at least 1");
+
         _filePath = filePath;
+        _maxEntries = maxEntries;
     }
 
     /// <summary>
-    /// Appends the entry to the JSON file, rewriting it atomically
+    /// Appends the entry to the JSON file, rewriting it atomically. When a retention limit is set, the
+    /// oldest entries beyond that limit are discarded in the same write
     /// </summary>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="entry"/> is <see langword="null"/></exception>
     public async Task AddAsync(DeploymentHistoryEntry entry, CancellationToken cancellationToken = default)
@@ -137,6 +152,15 @@ public sealed class JsonFileDeploymentHistoryRepository : IDeploymentHistoryRepo
         {
             var entries = await ReadAllAsync(cancellationToken).ConfigureAwait(false);
             entries.Add(entry);
+
+            if (_maxEntries is { } maxEntries && entries.Count > maxEntries)
+            {
+                entries = entries
+                    .OrderByDescending(e => e.DeployedAt)
+                    .Take(maxEntries)
+                    .ToList();
+            }
+
             await WriteAllAsync(entries, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -210,15 +234,26 @@ public sealed class JsonFileDeploymentHistoryRepository : IDeploymentHistoryRepo
         if (!File.Exists(_filePath))
             return new List<DeploymentHistoryEntry>();
 
-        await using var stream = File.OpenRead(_filePath);
-        if (stream.Length == 0)
+        try
+        {
+            await using var stream = File.OpenRead(_filePath);
+            if (stream.Length == 0)
+                return new List<DeploymentHistoryEntry>();
+
+            var entries = await JsonSerializer
+                .DeserializeAsync<List<DeploymentHistoryEntry>>(stream, SerializerOptions, cancellationToken)
+                .ConfigureAwait(false);
+
+            return entries ?? new List<DeploymentHistoryEntry>();
+        }
+        catch (JsonException)
+        {
+            // The stream is disposed by now, so the file can be moved. Preserve it for inspection
+            // rather than failing every later write.
+            var timestamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff", System.Globalization.CultureInfo.InvariantCulture);
+            File.Move(_filePath, $"{_filePath}.corrupt-{timestamp}");
             return new List<DeploymentHistoryEntry>();
-
-        var entries = await JsonSerializer
-            .DeserializeAsync<List<DeploymentHistoryEntry>>(stream, SerializerOptions, cancellationToken)
-            .ConfigureAwait(false);
-
-        return entries ?? new List<DeploymentHistoryEntry>();
+        }
     }
 
     private async Task WriteAllAsync(List<DeploymentHistoryEntry> entries, CancellationToken cancellationToken)

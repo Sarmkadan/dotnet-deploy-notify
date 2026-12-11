@@ -15,6 +15,13 @@ public sealed class DotnetDeployNotifyOptions
 
     public CanaryOptions Canary { get; set; } = new();
 
+    /// <summary>
+    /// Maximum number of deployment history entries kept in the JSON history file, or
+    /// <see langword="null"/> for unlimited. When set, the oldest entries are dropped on write.
+    /// </summary>
+    [Range(1, int.MaxValue)]
+    public int? HistoryMaxEntries { get; set; }
+
     public override string ToString() => $"DotnetDeployNotifyOptions {{ Notification = {Notification}, Canary = {Canary}, MaxRetries = {Notification.MaxRetries}, WebhookTimeoutMs = {Notification.WebhookTimeoutMs}, RetryDelayMs = {Notification.RetryDelayMs}, AutoProcessNotifications = {Notification.AutoProcessNotifications} }}";
 }
 
